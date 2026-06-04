@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+#
+# merge_worktree — merge the current git worktree's branch into the target
+# branch (default: master).
+#
+# Run this from inside a linked worktree. It:
+#   1. Verifies the worktree's branch is committed (no uncommitted changes).
+#   2. Rebases that branch onto the latest target branch.
+#   3. In the main checkout, stashes any uncommitted work, fast-forwards the
+#      target branch to the rebased commit, then restores the stash.
+#
+# Nothing is pushed. If the rebase hits conflicts it stops for you to resolve
+# (then `git rebase --continue` and re-run). If the fast-forward fails the
+# stash is restored before exiting.
+#
+# Usage: ./merge_worktree [target-branch]
+#
+set -euo pipefail
+
+TARGET="${1:-master}"
+
+# --- must be on a worktree branch, not the target itself ---------------------
+branch="$(git rev-parse --abbrev-ref HEAD)"
+if [[ "$branch" == "$TARGET" ]]; then
+    echo "error: current branch is already '$TARGET' — run this from a worktree branch." >&2
+    exit 1
+fi
+
+# --- the worktree's working tree must be clean (commit first) ----------------
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "error: worktree has uncommitted changes — commit them before merging." >&2
+    git status --short >&2
+    exit 1
+fi
+
+# --- locate the main checkout (first entry of `git worktree list`) -----------
+main_dir="$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 10); exit}')"
+
+echo "merge_worktree: '$branch' -> '$TARGET'"
+echo "  main checkout: $main_dir"
+
+# --- 1. rebase this branch onto the latest target ----------------------------
+echo "==> rebasing '$branch' onto '$TARGET'"
+git rebase "$TARGET"
+
+# --- 2. in the main checkout: stash, fast-forward, restore -------------------
+stashed=0
+if ! git -C "$main_dir" diff --quiet \
+   || ! git -C "$main_dir" diff --cached --quiet \
+   || [[ -n "$(git -C "$main_dir" ls-files --others --exclude-standard)" ]]; then
+    echo "==> main checkout is dirty — stashing"
+    git -C "$main_dir" stash push -u -m "merge_worktree: auto-stash before merging $branch"
+    stashed=1
+fi
+
+echo "==> fast-forwarding '$TARGET' to '$branch'"
+if ! git -C "$main_dir" merge --ff-only "$branch"; then
+    echo "error: fast-forward failed (target moved ahead?)." >&2
+    if [[ "$stashed" == "1" ]]; then
+        echo "       restoring stashed changes." >&2
+        git -C "$main_dir" stash pop
+    fi
+    exit 1
+fi
+
+if [[ "$stashed" == "1" ]]; then
+    echo "==> restoring stashed changes in main checkout"
+    git -C "$main_dir" stash pop
+fi
+
+echo "done: '$TARGET' fast-forwarded to '$branch' (nothing pushed)."
