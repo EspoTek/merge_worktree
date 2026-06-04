@@ -39,6 +39,15 @@ main_dir="$(git worktree list --porcelain | awk '/^worktree /{print substr($0, 1
 echo "merge_worktree: '$branch' -> '$TARGET'"
 echo "  main checkout: $main_dir"
 
+# --- the main checkout must actually be on the target branch -----------------
+# The fast-forward below updates whatever branch the main checkout has checked
+# out, so verify it's '$TARGET' before doing any work.
+main_branch="$(git -C "$main_dir" rev-parse --abbrev-ref HEAD)"
+if [[ "$main_branch" != "$TARGET" ]]; then
+    echo "error: main checkout is on '$main_branch', not '$TARGET' — check out '$TARGET' there first." >&2
+    exit 1
+fi
+
 # --- 1. rebase this branch onto the latest target ----------------------------
 echo "==> rebasing '$branch' onto '$TARGET'"
 git rebase "$TARGET"
